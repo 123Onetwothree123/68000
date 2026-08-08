@@ -139,8 +139,8 @@ OpResult DoAdd(std::uint32_t a, std::uint32_t b, InstructionSize Size, bool x)
     const auto Sign{SignBitOf(Size)};
     const auto ua{a & Mask};
     const auto ub{b & Mask};
-    const auto Sum{ua + ub + (x ? 1u : 0u)};
-    const auto Result{Sum & Mask};
+    const auto Sum{static_cast<std::uint64_t>(ua) + ub + (x ? 1u : 0u)}; // 64 位求和：LONG 的进位会顶出 32 位
+    const auto Result{static_cast<std::uint32_t>(Sum) & Mask};
     const auto Overflow{(((~(ua ^ ub)) & (ua ^ Result)) & Sign) != 0};
     return {Result, Sum > Mask, Overflow};
 }
@@ -615,34 +615,46 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             const auto B{Memory.read(Src, Size)};
             if (Op == opcode::ADDX || Op == opcode::SUBX)
             {
+                // X 扩展指令：入位来自 X（不是 C）；Z 只清不置（多精度比较依赖：Z=1 当且仅当所有部分都为 0）
                 if (Op == opcode::ADDX)
                 {
-                    const auto R{DoAdd(A, B, Size, GetFlag(0))};
+                    const auto R{DoAdd(A, B, Size, GetFlag(4))};
                     SetFlag(0, R.carry);
                     SetFlag(4, R.carry);
                     SetFlag(3, R.overflow);
                     Memory.write(Dest, R.value, Size);
-                    SetNZ(R.value);
+                    SetFlag(1, (R.value & Sign) != 0);
+                    if (R.value != 0)
+                    {
+                        SetFlag(2, false);
+                    }
                 }
                 else
                 {
-                    const auto R{DoSub(A, B, Size, GetFlag(0))};
+                    const auto R{DoSub(A, B, Size, GetFlag(4))};
                     SetFlag(0, R.carry);
                     SetFlag(4, R.carry);
                     SetFlag(3, R.overflow);
                     Memory.write(Dest, R.value, Size);
-                    SetNZ(R.value);
+                    SetFlag(1, (R.value & Sign) != 0);
+                    if (R.value != 0)
+                    {
+                        SetFlag(2, false);
+                    }
                 }
             }
             else
             {
-                bool carry{GetFlag(0)};
+                bool carry{GetFlag(4)}; // ABCD/SBCD：入位来自 X；Z 只清不置
                 const auto Result{Op == opcode::ABCD ? BcdAdd(B, A, carry) : BcdSub(B, A, carry)};
                 Memory.write(Dest, Result, InstructionSize::BYTE);
                 SetFlag(0, carry);
                 SetFlag(4, carry);
                 SetFlag(1, (Result & 0x80) != 0);
-                SetFlag(2, Result == 0);
+                if (Result != 0)
+                {
+                    SetFlag(2, false);
+                }
                 SetFlag(3, false);
             }
             return;
@@ -656,32 +668,43 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         {
             if (Op == opcode::ADDX)
             {
-                const auto R{DoAdd(A, B, Size, GetFlag(0))};
+                const auto R{DoAdd(A, B, Size, GetFlag(4))};
                 SetFlag(0, R.carry);
                 SetFlag(4, R.carry);
                 SetFlag(3, R.overflow);
                 SetRegister(DestReg, (A & ~Mask) | (R.value & Mask));
-                SetNZ(R.value);
+                SetFlag(1, (R.value & Sign) != 0);
+                if (R.value != 0)
+                {
+                    SetFlag(2, false);
+                }
             }
             else
             {
-                const auto R{DoSub(A, B, Size, GetFlag(0))};
+                const auto R{DoSub(A, B, Size, GetFlag(4))};
                 SetFlag(0, R.carry);
                 SetFlag(4, R.carry);
                 SetFlag(3, R.overflow);
                 SetRegister(DestReg, (A & ~Mask) | (R.value & Mask));
-                SetNZ(R.value);
+                SetFlag(1, (R.value & Sign) != 0);
+                if (R.value != 0)
+                {
+                    SetFlag(2, false);
+                }
             }
         }
         else
         {
-            bool carry{GetFlag(0)};
+            bool carry{GetFlag(4)};
             const auto Result{Op == opcode::ABCD ? BcdAdd(B, A, carry) : BcdSub(B, A, carry)};
             SetRegister(DestReg, (A & ~0xFFu) | Result);
             SetFlag(0, carry);
             SetFlag(4, carry);
             SetFlag(1, (Result & 0x80) != 0);
-            SetFlag(2, Result == 0);
+            if (Result != 0)
+            {
+                SetFlag(2, false);
+            }
             SetFlag(3, false);
         }
         return;
@@ -1232,12 +1255,24 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         }
         else
         {
-            const auto R{Op == opcode::NEG ? DoSub(0, Value, Size, false) : DoSub(0, Value, Size, GetFlag(0))};
+            const auto R{Op == opcode::NEG ? DoSub(0, Value, Size, false) : DoSub(0, Value, Size, GetFlag(4))};
             SetFlag(0, R.carry);
             SetFlag(4, R.carry);
             SetFlag(3, R.overflow);
             WriteOperand(Operand, R.value, Size);
-            SetNZ(R.value);
+            if (Op == opcode::NEGX)
+            {
+                // NEGX：Z 只清不置（与 ADDX/SUBX 同族）
+                SetFlag(1, (R.value & Sign) != 0);
+                if (R.value != 0)
+                {
+                    SetFlag(2, false);
+                }
+            }
+            else
+            {
+                SetNZ(R.value);
+            }
         }
         break;
     }
@@ -1284,14 +1319,14 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             case opcode::ROXR:
             {
-                const auto X{GetFlag(0) ? 1u : 0u};
+                const auto X{GetFlag(4) ? 1u : 0u}; // ROX 经 X 循环
                 Carry = (MemoryValue & 1) != 0;
                 MemoryValue = (MemoryValue >> 1) | (X << (Bits - 1));
                 break;
             }
             case opcode::ROXL:
             {
-                const auto X{GetFlag(0) ? 1u : 0u};
+                const auto X{GetFlag(4) ? 1u : 0u}; // ROX 经 X 循环
                 Carry = (MemoryValue & Sign) != 0;
                 MemoryValue = ((MemoryValue << 1) & Mask) | X;
                 break;
@@ -1310,7 +1345,11 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             }
             WriteOperand(Operand, MemoryValue, Size);
-            SetFlag(4, Carry);
+            SetFlag(0, Carry); // C = 最后移出位（所有移位/循环）
+            if (Op != opcode::ROL && Op != opcode::ROR)
+            {
+                SetFlag(4, Carry); // ROL/ROR 不影响 X
+            }
             SetNZ(MemoryValue);
             break;
         }
@@ -1328,6 +1367,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             SetFlag(1, (RegisterValue & Sign) != 0);
             SetFlag(2, RegisterValue == 0);
             SetFlag(3, false);
+            SetFlag(0, false); // 移位次数为 0：C 清零，X 不变
             break;
         }
         auto Carry{false};
@@ -1361,14 +1401,14 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             case opcode::ROXR:
             {
-                const auto X{GetFlag(0) ? 1u : 0u};
+                const auto X{GetFlag(4) ? 1u : 0u}; // ROX 经 X 循环
                 Carry = (RegisterValue & 1) != 0;
                 RegisterValue = (RegisterValue >> 1) | (X << (Bits - 1));
                 break;
             }
             case opcode::ROXL:
             {
-                const auto X{GetFlag(0) ? 1u : 0u};
+                const auto X{GetFlag(4) ? 1u : 0u}; // ROX 经 X 循环
                 Carry = (RegisterValue & Sign) != 0;
                 RegisterValue = ((RegisterValue << 1) & Mask) | X;
                 break;
@@ -1388,10 +1428,10 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
         }
         SetRegister(Dn, (GetRegister(Dn) & ~Mask) | (RegisterValue & Mask));
-        SetFlag(4, Carry);
-        if (Op == opcode::ASR || Op == opcode::ASL || Op == opcode::LSR || Op == opcode::LSL || Op == opcode::ROXR || Op == opcode::ROXL)
+        SetFlag(0, Carry); // C = 最后移出位（所有移位/循环，含 ROL/ROR）
+        if (Op != opcode::ROL && Op != opcode::ROR)
         {
-            SetFlag(0, Carry);
+            SetFlag(4, Carry); // ROL/ROR 不影响 X
         }
         SetFlag(1, (RegisterValue & Sign) != 0);
         SetFlag(2, RegisterValue == 0);
@@ -1440,13 +1480,16 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     }
     case opcode::NBCD:
     {
-        bool carry{GetFlag(0)};
+        bool carry{GetFlag(4)}; // 入位来自 X
         const auto Result{BcdSub(0, static_cast<std::uint8_t>(Value & 0xFF), carry)};
         WriteOperand(Operand, Result, InstructionSize::BYTE);
         SetFlag(0, carry);
         SetFlag(4, carry);
         SetFlag(1, (Result & 0x80) != 0);
-        SetFlag(2, Result == 0);
+        if (Result != 0) // Z 只清不置
+        {
+            SetFlag(2, false);
+        }
         SetFlag(3, false);
         break;
     }
