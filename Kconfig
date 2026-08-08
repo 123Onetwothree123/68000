@@ -1,0 +1,269 @@
+mainmenu "68000模拟器配置菜单"
+
+menu "工具链"
+
+choice
+  prompt "编译器"
+  default CC_GPP
+config CC_GPP
+  bool "g++"
+config CC_CLANG
+  bool "clang++"
+endchoice
+
+config CC
+  string
+  default "g++" if CC_GPP
+  default "clang++" if CC_CLANG
+  default "g++"
+
+choice
+  prompt "C++标准库"
+  default STDLIB_LIBSTDCXX
+config STDLIB_LIBSTDCXX
+  bool "libstdc++（GNU）"
+config STDLIB_LIBCXX
+  bool "libc++（LLVM）"
+endchoice
+
+config STDLIB_FLAG
+  string
+  default "-stdlib=libstdc++" if CC_CLANG && STDLIB_LIBSTDCXX
+  default "-stdlib=libc++" if STDLIB_LIBCXX
+  default ""
+
+config LIBCXX_INCLUDE_DIR
+  string "libc++头文件目录"
+  default "/usr/include/c++/v1"
+  depends on STDLIB_LIBCXX
+  help
+    g++没有-stdlib标志，只能手动指定libc++头文件路径
+    若头文件装在别处（如/usr/local/include/c++/v1），请改成实际路径
+
+endmenu
+
+menu "优化"
+
+menu "性能优化"
+
+choice
+  prompt "优化级别"
+  default CC_O3
+config CC_O0
+  bool "O0"
+config CC_O1
+  bool "O1"
+config CC_O2
+  bool "O2"
+config CC_O3
+  bool "O3"
+config CC_OFAST
+  bool "Ofast"
+  help
+    等同于-O3加上-ffast-math
+    放宽IEEE浮点标准合规性换取速度
+    可能导致浮点计算结果与标准不一致
+endchoice
+
+config CC_OPT
+  string
+  default "-O0" if CC_O0
+  default "-O1" if CC_O1
+  default "-O2" if CC_O2
+  default "-O3" if CC_O3
+  default "-Ofast" if CC_OFAST
+  default "-O3"
+
+config CC_LTO
+  bool "启用链接时优化-flto"
+  default n
+
+choice
+  prompt "PGO配置引导优化"
+  default PGO_OFF
+  help
+    Profile-Guided Optimization，基于实际运行数据优化
+config PGO_OFF
+  bool "关闭"
+config PGO_GENERATE
+  bool "手动：生成profile数据"
+  help
+    添加-fprofile-generate，编译后运行产生profile文件
+    之后切到"使用"选项重新编译
+config PGO_USE
+  bool "手动：使用profile数据优化"
+  help
+    添加-fprofile-use，读取之前运行产生的profile文件优化
+    使用前不要clean，否则profile数据丢失
+endchoice
+
+choice
+  prompt "架构优化-march"
+  default MARCH_OFF
+config MARCH_OFF
+  bool "不指定"
+config MARCH_NATIVE
+  bool "native（本机CPU）"
+config MARCH_CUSTOM
+  bool "手动指定"
+endchoice
+
+config MARCH_CUSTOM_VALUE
+  string "架构名称"
+  default "x86-64-v3"
+  depends on MARCH_CUSTOM
+  help
+    输入GCC/Clang支持的架构名，例如：
+    alderlake, raptorlake, znver4, skylake, x86-64-v3
+
+config CC_IPA_PTA
+  bool "跨过程指针分析-fipa-pta"
+  default n
+  depends on CC_GPP
+  help
+    允许编译器跨函数分析指针别名，发现更多优化机会
+    会显著增加编译时间（仅GCC支持）
+
+config CC_PREFETCH
+  bool "软件预取大数组-fprefetch-loop-arrays"
+  default n
+  depends on CC_GPP
+  help
+    在循环中插入prefetch指令提前加载数据到缓存
+    对遍历大数组的场景有效，对小数据量可能反而变慢（仅GCC支持）
+
+config CC_PIPE
+  bool "使用管道加速编译-pipe"
+  default n
+  help
+    编译阶段间用管道代替临时文件，减少磁盘IO
+
+config CC_SPLIT_DWARF
+  bool "拆分调试信息加速链接-gsplit-dwarf"
+  default n
+  help
+    将调试信息拆分到.dwo文件，减少链接器处理量
+    需配合-g使用
+
+endmenu
+
+menu "大小优化"
+
+config CC_GC_SECTIONS
+  bool "删除未使用代码和数据-ffunction-sections -fdata-sections"
+  default n
+  help
+    将每个函数和数据放入独立section
+    链接时通过--gc-sections丢弃未引用的section
+
+config CC_STRIP
+  bool "剥离符号表-s"
+  default n
+  help
+    链接时删除所有符号信息，减小二进制体积
+    启用后无法用gdb调试
+
+config CC_VISIBILITY_HIDDEN
+  bool "默认隐藏符号-fvisibility=hidden"
+  default n
+  help
+    所有符号默认不导出，减少动态链接开销
+    对可执行文件无副作用
+
+endmenu
+
+endmenu
+
+menu "调试器"
+
+config SDB
+  bool "启用SDB调试器"
+  default y
+
+config WATCHPOINT
+  bool "启用监视点"
+  default y
+
+endmenu
+
+menu "目标体系结构"
+
+choice
+  prompt "CPU型号"
+  default CPU_68000
+  help
+    68000: 24位地址总线（16MB线性寻址），无指令缓存
+    68010: 增加MOVE from SR/special state (T1位、VBR寄存器)
+    68020: 32位地址总线，增加指令缓存与扩展指令
+config CPU_68000
+  bool "MC68000"
+config CPU_68010
+  bool "MC68010"
+config CPU_68020
+  bool "MC68020"
+endchoice
+
+config MEMORY_SIZE
+  hex "内存大小"
+  default 0x1000000
+  help
+    68000 有32位地址寄存器，但MC68000芯片只引出24位地址线
+    最大寻址空间为16MB (0x1000000)，68020起可达4GB (0x100000000)
+
+config RESET_SP
+  hex "复位栈指针地址"
+  default 0x000000
+  help
+    68000复位序列：从 $000000 读取初始SSP（监督栈指针）
+    从 $000004 读取初始PC
+
+config RESET_PC
+  hex "复位PC地址"
+  default 0x000004
+  help
+    68000复位序列：从 $000004 读取初始PC
+
+config VECTOR_BASE
+  hex "异常向量表基地址"
+  default 0x000000
+  help
+    异常向量表共256项，每项4字节，位于向量基地址起
+    0-63 为处理器内部异常，64-255 为用户中断向量
+    默认基址为0；68010+可用VBR寄存器重定位
+
+config IRQ_LEVEL
+  int "IRQ中断优先级（1-7）"
+  default 7
+  range 1 7
+  help
+    68000中断按7个优先级（1最低，7最高）仲裁
+    模拟器周期中断使用的优先级，RTOS调度器常用7
+
+config USER_STACK_SIZE
+  hex "用户栈预留大小"
+  default 0x1000
+  help
+    68000有独立的监督栈（SSP）和用户栈（USP）
+    此配置预留用户栈区域（从内存顶部向下增长）
+
+endmenu
+
+menu "外设"
+
+config UART
+  bool "启用UART串口输出"
+  default y
+  help
+    将 $F10001 地址映射为UART（数据寄存器，读=接收/写=发送）
+    $F10000 为状态寄存器（bit7=发送就绪，bit0=接收有数据）
+    写入数据寄存器的字符输出到终端
+
+config IRQ_INTERVAL
+  int "周期IRQ定时器间隔（指令数）"
+  default 0
+  help
+    0 = 关闭周期中断
+    非0时每执行指定条数指令触发一次IRQ_LEVEL级中断
+    抢占式RTOS（如GeckOS、MiNT）需要此项
+
+endmenu

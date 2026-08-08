@@ -1,0 +1,27 @@
+# 构建产物
+build/
+tools/kconfig/build/
+tools/build/
+
+# 编译产物
+*.o
+*.a
+*.bin
+*.hex
+
+# kconfig 生成文件
+.config
+.config.old
+include/config/
+include/generated/
+
+# EmuTOS 构建产物（etos256us.img / emutos.img 保留入库，可直接运行）
+OS/EmuTOS/obj/
+OS/EmuTOS/localise
+OS/EmuTOS/mkrom
+OS/EmuTOS/localise.ctl
+OS/EmuTOS/localise1.tmp
+OS/EmuTOS/localise2.tmp
+OS/EmuTOS/makefile.dep
+OS/EmuTOS/temp.def
+OS/EmuTOS/temp.rsc
