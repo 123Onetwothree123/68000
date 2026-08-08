@@ -47,13 +47,14 @@ IRQ_LEVEL=4 IRQ_INTERVAL=20000 build/68000 OS/EmuTOS/etos256us.img
 | 字母数字回车等 | Atari ST 键盘 |
 | `q` / `Ctrl-C` | 退出模拟器 |
 
-## 已移植的操作系统
+## 已移植的操作系统/软件
 
 | 移植日期 | 系统 | 上游 | 说明 | 运行 |
 |---|---|---|---|---|
 | 2026-08-08 | EmuTOS | [emutos/emutos](https://github.com/emutos/emutos) | Atari ST 开源 TOS，AES 桌面可操作（键盘模拟鼠标）；软驱/硬盘未模拟 | `INTERACTIVE=1 IRQ_LEVEL=4 IRQ_INTERVAL=20000 build/68000 OS/EmuTOS/etos256us.img` |
-| 2026-08-08 | uC/OS-II | [weston-embedded/uC-OS2](https://github.com/weston-embedded/uC-OS2) | 抢占式 RTOS V2.91，官方 68000 移植适配 GNU 工具链；演示：双任务周期打印 + UART 回显任务 | `IRQ_LEVEL=7 IRQ_INTERVAL=500000 build/68000 OS/uCOS-II/UCOS_EMU.bin`（SDB 里输 `c` 继续） |
 | 2026-08-08 | uC/OS-II | [ggangliu/uC-OS-II](https://github.com/ggangliu/uC-OS-II) | 抢占式实时内核 V2.91，68000 官方移植（Labrosse）适配 GNU 工具链；三任务演示（优先级抢占 + 互斥锁 + UART 回显） | 见 `OS/uCOS-II/README.md` |
+| 2026-08-08 | CoreMark | [eembc/coremark](https://github.com/eembc/coremark) | EEMBC 基准测试，三项 CRC 全部验证通过（CPU 指令语义试金石） | `IRQ_LEVEL=7 IRQ_INTERVAL=100000 build/68000 OS/coremark/COREMARK_EMU.bin`（SDB 里输 `c` 继续） |
+| 2026-08-08 | rosco_m68k | [rosco-m68k/rosco_m68k](https://github.com/rosco-m68k/rosco_m68k) | 68000 自制板生态示例软件：hello-world + Conway 生命游戏（DUART 已由 glue 层替换为模拟器 UART） | `build/68000 OS/rosco_m68k/HELLO_EMU.bin` / `LIFE_EMU.bin` |
 
 ## 目录结构
 
