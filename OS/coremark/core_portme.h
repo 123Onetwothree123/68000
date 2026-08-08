@@ -52,7 +52,7 @@ typedef size_t         ee_size_t;
 
 #define align_mem(x) (void *)(4 + (((ee_ptr_int)(x)-1) & ~3))
 
-/* 计时：周期 IRQ 驱动的 tick 计数（32 位） */
+/* 计时：模拟器指令计数器（0xF20000，32 位低字） */
 #define CORETIMETYPE ee_u32
 typedef ee_u32 CORE_TICKS;
 

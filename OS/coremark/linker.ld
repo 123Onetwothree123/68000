@@ -4,7 +4,7 @@
  *   $00000000 向量表
  *     $00 = 初始 SSP（$00100000），$04 = 初始 PC（_start）
  *     $10/$2C/$28 = 非法指令/Line-F/Line-A 兜底
- *     $7C = 自动向量 31（IRQ_LEVEL=7 周期 IRQ -> tick_isr）
+ *     （无中断需求：计时走模拟器指令计数器 0xF20000）
  *   $00000100 起 代码/只读数据
  *
  * 注意：周期 IRQ 向量按 (24 + IRQ_LEVEL) * 4 定位，默认 IRQ_LEVEL=7 即 $7C；
@@ -34,8 +34,6 @@ SECTIONS
         . = 0x2C;           /* $28/$2C：Line-A/Line-F 兜底 */
         LONG(_trap_halt)
         LONG(_trap_halt)
-        . = 0x7C;           /* 自动向量 31 = IRQ_LEVEL 7 周期 IRQ 节拍 */
-        LONG(tick_isr)
         . = 0x100;
     } > RAM
 

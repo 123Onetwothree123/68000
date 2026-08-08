@@ -16,6 +16,7 @@ private:
     bool stopped{false}; // STOP 后等待可唤醒中断（SR IPL < 7 时）
     std::uint32_t LastPC{0};
     std::uint16_t LastWord{0};
+    std::uint64_t InsnCount{0}; // 已执行指令数（指令计数器设备读它）
     memory &Memory;
     decoder Decoder;
     machine::Machine *Machine{nullptr}; // 整机（中断源/定时器）；nullptr = 裸机纯 CPU
@@ -48,6 +49,7 @@ public:
     bool IsHalted() const;
     void reset();
     void step();
+    std::uint64_t GetInsnCount() const { return InsnCount; }
     void SetMachine(machine::Machine *machine);
 };
 #endif

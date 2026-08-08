@@ -338,6 +338,7 @@ void CentralProcessingUnit::step()
     }
     const auto Address{Registers[RegisterIndex::PC]};
 
+    ++InsnCount;
     LastPC = Address;
     LastWord = Memory.read(Address, InstructionSize::WORD);
     const auto word{LastWord};

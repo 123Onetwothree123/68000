@@ -1,6 +1,6 @@
 /* CoreMark 移植层实现 —— 68000 模拟器
- * 计时：模拟器周期 IRQ（IRQ_LEVEL=7，向量 $7C）驱动 tick_count 递增，
- *       tick_isr 见 crt0.S；time 直接以 tick 为单位。
+ * 计时：模拟器指令计数器（0xF20000，8 字节大端，单位 = 已执行指令数），
+ *       成绩即 "每百万指令的迭代数"（EE_TICKS_PER_SEC=1000000）。
  * 输出：ee_printf 走 newlib vprintf -> write -> UART（uart.c）。
  */
 #include "coremark.h"
@@ -31,22 +31,22 @@ volatile ee_s32 seed5_volatile = 0;
 
 /* --- 计时 --- */
 
-/* tick 计数器，由 crt0.S 里的 tick_isr（自动向量 31，$7C）递增 */
-volatile ee_u32 tick_count;
+/* 模拟器指令计数器：高 32 位在 0xF20000，低 32 位在 0xF20004（大端） */
+#define INSN_COUNT_LO (*(volatile ee_u32 *)0xF20004)
 
 CORETIMETYPE
 barebones_clock(void)
 {
-    return tick_count;
+    return INSN_COUNT_LO; /* 低 32 位足够（一次运行约千万条指令） */
 }
 
 #define GETMYTIME(_t)              (*_t = barebones_clock())
 #define MYTIMEDIFF(fin, ini)       ((fin) - (ini))
 #define TIMER_RES_DIVIDER          1
 #define SAMPLE_TIME_IMPLEMENTATION 1
-/* tick 速率取决于模拟器指令速度与环境变量 IRQ_INTERVAL，并非真实时间；
- * 这里约定 1 tick = 1 "秒"，只用于满足 CoreMark 的报告/校验流程。 */
-#define EE_TICKS_PER_SEC           1
+/* 1 "秒" = 100 万条指令：Iterations/Sec 读作"每百万指令迭代数"，
+ * 这是与宿主速度无关的 CPU 效率指标。 */
+#define EE_TICKS_PER_SEC           1000000
 
 static CORETIMETYPE start_time_val, stop_time_val;
 

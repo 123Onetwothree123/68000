@@ -15,6 +15,7 @@
 #include "peripheral/uart/uart.hpp"
 #endif
 #include "machine/atari/atari_st.hpp"
+#include "peripheral/insn_counter.hpp"
 
 int main(int argc, char const *argv[])
 {
@@ -67,6 +68,8 @@ int main(int argc, char const *argv[])
     uart Uart;
     MemoryObject.MapIo(uart::BaseAddress, 2, Uart);
 #endif
+    insn_counter InsnCounter(CPU);
+    MemoryObject.MapIo(insn_counter::BaseAddress, 8, InsnCounter);
     CPU.reset();
     // 周期定时器（RTOS 用，如 GeckOS）：Kconfig IRQ_INTERVAL 默认，IRQ_INTERVAL=<指令数> 环境变量覆盖
     St.SetIrqInterval(CONFIG_IRQ_INTERVAL);

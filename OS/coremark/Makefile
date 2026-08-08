@@ -2,16 +2,16 @@
 #
 # 依赖：m68k-elf-gcc（AUR: m68k-elf-binutils / m68k-elf-gcc / m68k-elf-newlib）
 # 产出：COREMARK_EMU.bin（直接喂给模拟器）
-# 运行：printf 'c\n' | IRQ_LEVEL=7 IRQ_INTERVAL=100000 build/68000 COREMARK_EMU.bin
+# 运行：printf 'c\n' | build/68000 COREMARK_EMU.bin
 #
-# ITERATIONS 为 smoke test 迭代数（模拟器指令速度有限，先用小值验证正确性）。
+# ITERATIONS=30：约 1200 万条指令，满足 CoreMark ≥10"秒"（1"秒"=100 万指令）的报告要求。
 
 CROSS   = m68k-elf-
 CC      = $(CROSS)gcc
 AS      = $(CC)
 OBJCOPY = $(CROSS)objcopy
 
-ITERATIONS ?= 3
+ITERATIONS ?= 30
 
 CFLAGS  = -m68000 -Os -ffreestanding -fno-builtin -Wall -Wextra -I. \
           -DITERATIONS=$(ITERATIONS) \
