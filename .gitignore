@@ -8,6 +8,7 @@ tools/build/
 *.a
 *.bin
 *.hex
+*.elf
 
 # kconfig 生成文件
 .config

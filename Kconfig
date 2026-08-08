@@ -264,6 +264,7 @@ config IRQ_INTERVAL
   help
     0 = 关闭周期中断
     非0时每执行指定条数指令触发一次IRQ_LEVEL级中断
-    抢占式RTOS（如GeckOS、MiNT）需要此项
+    抢占式RTOS（如GeckOS、MiNT、uC/OS-II）需要此项
+    uC/OS-II 示例：IRQ_LEVEL=7 IRQ_INTERVAL=500000
 
 endmenu

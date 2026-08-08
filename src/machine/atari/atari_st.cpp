@@ -67,9 +67,11 @@ bool AtariSt::PollInterrupt(CentralProcessingUnit &Cpu, IrqRequest &Irq)
         Irq = {0x45, 6};
         return true;
     }
-    // 通用周期定时器（VBL 等）：仅当向量已正确安装（_int_vbl）时触发
+    // 通用周期定时器（VBL 等）：仅当向量已安装（非 0）时触发。
+    // 裸机 RTOS（uC/OS-II 等）把自动向量 (24+IRQ_LEVEL) 指向自己的节拍 ISR，
+    // EmuTOS 向量恒为 0xE00772，两者都满足 != 0。
     if (IrqLine && Ipl < IrqLevel &&
-        Mem.read((24 + IrqLevel) * 4, InstructionSize::LONG) == 0xE00772)
+        Mem.read((24 + IrqLevel) * 4, InstructionSize::LONG) != 0)
     {
         IrqLine = false; // 仅服务后撤除
         Irq = {static_cast<std::uint8_t>(24 + IrqLevel), IrqLevel};

@@ -52,6 +52,8 @@ IRQ_LEVEL=4 IRQ_INTERVAL=20000 build/68000 OS/EmuTOS/etos256us.img
 | 移植日期 | 系统 | 上游 | 说明 | 运行 |
 |---|---|---|---|---|
 | 2026-08-08 | EmuTOS | [emutos/emutos](https://github.com/emutos/emutos) | Atari ST 开源 TOS，AES 桌面可操作（键盘模拟鼠标）；软驱/硬盘未模拟 | `INTERACTIVE=1 IRQ_LEVEL=4 IRQ_INTERVAL=20000 build/68000 OS/EmuTOS/etos256us.img` |
+| 2026-08-08 | uC/OS-II | [weston-embedded/uC-OS2](https://github.com/weston-embedded/uC-OS2) | 抢占式 RTOS V2.91，官方 68000 移植适配 GNU 工具链；演示：双任务周期打印 + UART 回显任务 | `IRQ_LEVEL=7 IRQ_INTERVAL=500000 build/68000 OS/uCOS-II/UCOS_EMU.bin`（SDB 里输 `c` 继续） |
+| 2026-08-08 | uC/OS-II | [ggangliu/uC-OS-II](https://github.com/ggangliu/uC-OS-II) | 抢占式实时内核 V2.91，68000 官方移植（Labrosse）适配 GNU 工具链；三任务演示（优先级抢占 + 互斥锁 + UART 回显） | 见 `OS/uCOS-II/README.md` |
 
 ## 目录结构
 
@@ -59,7 +61,7 @@ IRQ_LEVEL=4 IRQ_INTERVAL=20000 build/68000 OS/EmuTOS/etos256us.img
 src/            CPU 核心（译码/执行）、总线 memory、SDB 调试器、交互前端
 src/machine/    整机接口（Machine）与 Atari ST 整机（MFP/IKBD/Shifter/Blitter）
 src/peripheral/ 内存映射 UART
-OS/             操作系统移植（EmuTOS 上游源码 + 预构建 ROM img）
+OS/             操作系统移植（EmuTOS 上游源码 + 预构建 ROM img、uC/OS-II 内核 + 68000 移植）
 link/           m68k-elf-gcc 运行时（crt0、UART、链接脚本）
 test/           测试程序
 tools/kconfig/  Kconfig 构建配置工具
