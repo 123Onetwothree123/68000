@@ -897,7 +897,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             SetFlag(1, (NewValue & Sign) != 0);
             SetFlag(2, NewValue == 0);
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
         }
         break;
     }
@@ -908,7 +908,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         SetFlag(1, (NewValue & 0x80000000) != 0);
         SetFlag(2, NewValue == 0);
         SetFlag(3, false);
-        SetFlag(4, false);
+        SetFlag(0, false);
         break;
     }
     case opcode::LEA:
@@ -958,7 +958,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         SetFlag(1, (New & 0x80000000) != 0);
         SetFlag(2, New == 0);
         SetFlag(3, false);
-        SetFlag(4, false);
+        SetFlag(0, false);
         break;
     }
     case opcode::EXT:
@@ -969,7 +969,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         SetFlag(1, (NewValue & 0x80000000) != 0);
         SetFlag(2, NewValue == 0);
         SetFlag(3, false);
-        SetFlag(4, false);
+        SetFlag(0, false);
         break;
     }
     case opcode::EXG:
@@ -1190,7 +1190,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
                 Result = Value ^ Imm;
             }
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
             WriteOperand(Operand, Result, Size);
             SetNZ(Result);
             break;
@@ -1212,7 +1212,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             Result = A ^ B;
         }
         SetFlag(3, false);
-        SetFlag(4, false);
+        SetFlag(0, false);
         if (ToMemory)
         {
             WriteOperand(Operand, Result, Size);
@@ -1236,21 +1236,21 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             SetFlag(1, false);
             SetFlag(2, true);
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
         }
         else if (Op == opcode::TST)
         {
             SetFlag(1, (Value & Sign) != 0);
             SetFlag(2, (Value & Mask) == 0);
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
         }
         else if (Op == opcode::NOT)
         {
             const auto Result{(~Value) & Mask};
             WriteOperand(Operand, Result, Size);
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
             SetNZ(Result);
         }
         else
@@ -1510,7 +1510,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         SetFlag(1, (Result & 0x80000000) != 0);
         SetFlag(2, Result == 0);
         SetFlag(3, false);
-        SetFlag(4, false);
+        SetFlag(0, false);
         break;
     }
     case opcode::DIVU:
@@ -1537,7 +1537,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             SetFlag(1, (Quotient & 0x8000) != 0);
             SetFlag(2, Quotient == 0);
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
         }
         else
         {
@@ -1553,7 +1553,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             SetFlag(1, (Quotient & 0x8000) != 0);
             SetFlag(2, Quotient == 0);
             SetFlag(3, false);
-            SetFlag(4, false);
+            SetFlag(0, false);
         }
         break;
     }
@@ -1788,7 +1788,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         SetFlag(1, (Original & 0x80) != 0);
         SetFlag(2, Original == 0);
         SetFlag(3, false);
-        SetFlag(4, false);
+        SetFlag(0, false);
         break;
     }
     case opcode::ILLEGAL:
