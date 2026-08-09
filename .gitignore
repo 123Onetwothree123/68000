@@ -26,3 +26,6 @@ OS/EmuTOS/localise2.tmp
 OS/EmuTOS/makefile.dep
 OS/EmuTOS/temp.def
 OS/EmuTOS/temp.rsc
+
+# 单步测试台编译产物（测试数据不进库，见 test/singlestep/README.md）
+test/singlestep/singlestep

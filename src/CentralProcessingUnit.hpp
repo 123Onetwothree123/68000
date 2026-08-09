@@ -23,6 +23,17 @@ private:
 
     void Push(std::uint32_t value);   // SP = SR.S 位选 USP/SSP
     std::uint32_t Pop();
+    void Push16(std::uint16_t value);
+    // 带地址错误检测的总线访问：字/长字访问奇地址抛 AddressError（在 step() 捕获建帧）
+    struct AddressError
+    {
+        std::uint32_t Address;
+        bool IsWrite;
+    };
+    std::uint32_t CpuRead(std::uint32_t address, InstructionSize size) const;
+    void CpuWrite(std::uint32_t address, std::uint32_t value, InstructionSize size);
+    void RaiseAddressError(std::uint32_t address, bool isWrite, bool isFetch);
+    std::int32_t AePcBonus{0}; // 地址错误帧保存 PC 的修正（预取时序怪癖，按指令/寻址模式实测拟合）
     bool GetFlag(std::uint8_t bit) const; // SR 槽位低16位的位访问
     void SetFlag(std::uint8_t bit, bool set);
     std::uint32_t GetActiveSP() const;   // A7 = 按 S 位选中的栈指针

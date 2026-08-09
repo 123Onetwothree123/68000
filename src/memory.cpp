@@ -59,6 +59,7 @@ void memory::write(std::uint32_t address, std::uint32_t value, InstructionSize s
 }
 std::uint8_t memory::ReadByte(std::uint32_t address) const
 {
+    address &= 0x00FFFFFF; // 68000 只有 24 位地址总线：高位被截断（回绕）
     for (const auto &Region : IoRegions)
     {
         if (address >= Region.Base && address < Region.End)
@@ -75,6 +76,7 @@ std::uint8_t memory::ReadByte(std::uint32_t address) const
 }
 void memory::WriteByte(std::uint32_t address, std::uint8_t value)
 {
+    address &= 0x00FFFFFF; // 68000 只有 24 位地址总线：高位被截断（回绕）
     for (const auto &Region : IoRegions)
     {
         if (address >= Region.Base && address < Region.End)

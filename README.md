@@ -67,7 +67,7 @@ src/machine/    整机接口（Machine）与 Atari ST 整机（MFP/IKBD/Shifter/
 src/peripheral/ 内存映射 UART
 OS/             操作系统移植（EmuTOS 上游源码 + 预构建 ROM img、uC/OS-II 内核 + 68000 移植）
 link/           m68k-elf-gcc 运行时（crt0、UART、链接脚本）
-test/           测试程序
+test/           测试程序 + singlestep/（Tom Harte 单步测试台，100 万用例 CPU 正确性验证）
 tools/kconfig/  Kconfig 构建配置工具
 ```
 

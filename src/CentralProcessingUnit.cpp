@@ -53,6 +53,11 @@ std::uint32_t SizeBytes(InstructionSize Size)
     }
     return 4;
 }
+std::uint32_t PostPreDelta(std::uint8_t reg, InstructionSize Size)
+{
+    // 68000 怪癖：(A7)+/-(A7) 的字节访问按 2 调整（保持栈字对齐）
+    return (reg == 7 && Size == InstructionSize::BYTE) ? 2u : SizeBytes(Size);
+}
 bool TestCondition(std::uint8_t condition, std::uint32_t sr)
 {
     const auto N{(sr & (1u << 3)) != 0}; // 真 68000：N=bit3
@@ -156,54 +161,57 @@ OpResult DoSub(std::uint32_t a, std::uint32_t b, InstructionSize Size, bool x)
     const auto Carry{x ? (ua <= ub) : (ua < ub)}; // 无符号借位
     return {Result, Carry, Overflow};
 }
-std::uint8_t BcdAdd(std::uint8_t a, std::uint8_t b, bool &carry)
+struct BcdResult
 {
-    const auto Lo{(a & 0x0F) + (b & 0x0F) + (carry ? 1 : 0)};
-    auto Hi{(a >> 4) + (b >> 4)};
-    auto Result{0};
-    if (Lo > 9)
+    std::uint8_t value;
+    bool carry;
+    bool overflow;
+};
+// 真实 68000 的 BCD：先二进制加减，再按 +6/-6、+0x60/-0x60 修正（算法与阈值均按
+// Tom Harte 测试数据=真实硬件行为拟合）：
+//  ADD: 低半字节和 >9 则 +6；总和(含进位) > 0x9F 则 C=1 且 +0x60。
+//  SUB: 低半字节借位则 -6（记 loBorrow）；总差 < 0 则 C=1，且仅当无 loBorrow 时 -0x60。
+//  V = 修正导致符号翻转：ADD 为 二进制和非负→结果负；SUB 为 二进制差负→结果非负。
+BcdResult BcdAdd(std::uint32_t a, std::uint32_t b, bool x)
+{
+    const auto X{static_cast<std::uint32_t>(x ? 1 : 0)};
+    const auto Bin8{((a & 0xFF) + (b & 0xFF) + X) & 0xFF};
+    auto Res{(a & 0x0F) + (b & 0x0F) + X};
+    if (Res > 9)
     {
-        Hi += 1;
-        Result |= (Lo - 10) & 0x0F;
+        Res += 6;
     }
-    else
+    Res += (a & 0xF0) + (b & 0xF0);
+    const auto Carry{Res > 0x9F};
+    if (Carry)
     {
-        Result |= Lo & 0x0F;
+        Res += 0x60;
     }
-    if (Hi > 9)
-    {
-        carry = true;
-        Result |= (Hi - 10) << 4;
-    }
-    else
-    {
-        carry = false;
-        Result |= Hi << 4;
-    }
-    return static_cast<std::uint8_t>(Result);
+    const auto Value{static_cast<std::uint8_t>(Res)};
+    const auto Overflow{(~Bin8 & Value & 0x80) != 0};
+    return {Value, Carry, Overflow};
 }
-std::uint8_t BcdSub(std::uint8_t a, std::uint8_t b, bool &carry)
+BcdResult BcdSub(std::uint32_t a, std::uint32_t b, bool x)
 {
-    auto Lo{static_cast<int>((a & 0x0F) - (b & 0x0F) - (carry ? 1 : 0))};
-    auto Hi{static_cast<int>((a >> 4) - (b >> 4))};
-    auto Result{0};
-    if (Lo < 0)
+    const auto X{static_cast<std::int32_t>(x ? 1 : 0)};
+    const auto Bin8{((a & 0xFF) - (b & 0xFF) - X) & 0xFF};
+    auto Lo{static_cast<std::int32_t>(a & 0x0F) - static_cast<std::int32_t>(b & 0x0F) - X};
+    const auto LoBorrow{Lo < 0};
+    if (LoBorrow)
     {
-        Hi -= 1;
-        Lo += 10;
+        Lo -= 6;
     }
-    Result |= Lo & 0x0F;
-    if (Hi < 0)
+    const auto Hi{static_cast<std::int32_t>(a & 0xF0) - static_cast<std::int32_t>(b & 0xF0)};
+    auto Res{Lo + Hi};
+    const auto Carry{Res < 0};
+    // -0x60 修正：高半字节借位才修正；若低半字节已借位则 Hi==0 也算借位（硬件实测）
+    if (LoBorrow ? (Hi <= 0) : (Hi < 0))
     {
-        carry = true;
-        Hi += 10;
+        Res -= 0x60;
     }
-    else
-    {
-        carry = false;
-    }
-    Result |= Hi << 4;
-    return static_cast<std::uint8_t>(Result);
+    const auto Value{static_cast<std::uint8_t>(Res & 0xFF)};
+    const auto Overflow{(Bin8 & ~Value & 0x80) != 0};
+    return {Value, Carry, Overflow};
 }
 }
 CentralProcessingUnit::CentralProcessingUnit(memory &Memory) : Memory(Memory)
@@ -228,7 +236,8 @@ std::uint16_t CentralProcessingUnit::GetSR() const
 }
 void CentralProcessingUnit::SetSR(std::uint16_t value)
 {
-    Registers[RegisterIndex::SR] = value & 0xFFFF;
+    // 68000 SR 有效位：T(15)、S(13)、IPL(10-8)、XNZVC(4-0)，其余位写入被丢弃
+    Registers[RegisterIndex::SR] = value & 0xA71F;
 }
 bool CentralProcessingUnit::IsHalted() const
 {
@@ -308,6 +317,48 @@ std::uint32_t CentralProcessingUnit::Pop()
     SetActiveSP(GetActiveSP() + 4);
     return Value;
 }
+void CentralProcessingUnit::Push16(std::uint16_t value)
+{
+    SetActiveSP(GetActiveSP() - 2);
+    Memory.write(GetActiveSP(), value, InstructionSize::WORD);
+}
+std::uint32_t CentralProcessingUnit::CpuRead(std::uint32_t address, InstructionSize size) const
+{
+    if (size != InstructionSize::BYTE && (address & 1) != 0)
+    {
+        throw AddressError{address, false};
+    }
+    return Memory.read(address, size);
+}
+void CentralProcessingUnit::CpuWrite(std::uint32_t address, std::uint32_t value, InstructionSize size)
+{
+    if (size != InstructionSize::BYTE && (address & 1) != 0)
+    {
+        throw AddressError{address, true};
+    }
+    Memory.write(address, value, size);
+}
+void CentralProcessingUnit::RaiseAddressError(std::uint32_t address, bool isWrite, bool isFetch)
+{
+    // 68000 地址错误帧（14 字节，低地址→高地址）：
+    //   状态字(2) | 访问地址(4) | IR(2) | SR(2) | PC(4)
+    // 状态字 = IR 高 11 位 | R/W | I/N | FC2-0（硬件把状态位并到指令字低 5 位推出）
+    // 保存 PC：数据访问故障 = 故障时 PC-2（+AePcBonus 预取修正）；取指故障 = 故障 PC-4
+    const auto OldSr{static_cast<std::uint16_t>(Registers[RegisterIndex::SR] & 0xFFFF)};
+    const auto Supervisor{(OldSr & 0x2000) != 0};
+    const auto SavedPc{isFetch ? Registers[RegisterIndex::PC] - 4 : Registers[RegisterIndex::PC] - 2 + AePcBonus};
+    AePcBonus = 0;
+    const auto Fc{static_cast<std::uint16_t>(Supervisor ? (isFetch ? 6 : 5) : (isFetch ? 2 : 1))};
+    const auto Status{static_cast<std::uint16_t>((LastWord & 0xFFE0) | (isWrite ? 0 : 0x10) | (isFetch ? 0x08 : 0) | Fc)};
+    SetFlag(13, true);                    // 切监督模式后再压栈（SSP）
+    SetFlag(15, false);                   // 异常处理清 T（硬件行为）
+    Push(SavedPc);
+    Push16(OldSr);
+    Push16(LastWord);
+    Push(address);
+    Push16(Status);
+    Registers[RegisterIndex::PC] = Memory.read(CONFIG_VECTOR_BASE + 3 * 4, InstructionSize::LONG);
+}
 void CentralProcessingUnit::reset()
 {
     halted = false;
@@ -340,6 +391,12 @@ void CentralProcessingUnit::step()
 
     ++InsnCount;
     LastPC = Address;
+    if ((Address & 1) != 0)
+    {
+        // 奇地址取指：地址错误（上一条 JMP/Bcc/RTS 等跳到了奇地址）
+        RaiseAddressError(Address, false, true);
+        return;
+    }
     LastWord = Memory.read(Address, InstructionSize::WORD);
     const auto word{LastWord};
     Registers[RegisterIndex::PC] += 2;
@@ -360,7 +417,21 @@ void CentralProcessingUnit::step()
         }
         return;
     }
-    Execute(Instruction);
+    try
+    {
+        Execute(Instruction);
+    }
+    catch (const AddressError &Fault)
+    {
+        RaiseAddressError(Fault.Address, Fault.IsWrite, false);
+        return;
+    }
+    if (!halted && (Registers[RegisterIndex::PC] & 1) != 0)
+    {
+        // 跳转目标为奇地址：取下一条指令时故障（帧算在本条之后，与硬件一致）
+        RaiseAddressError(Registers[RegisterIndex::PC], false, true);
+        return;
+    }
     if (!halted)
     {
         ServiceIrqs();
@@ -393,7 +464,8 @@ void CentralProcessingUnit::HandleException(std::uint8_t vector)
     // _enter 的 btst #5,(sp) 会把用户模式 trap 误判成监督模式。
     const auto OldSr{static_cast<std::uint16_t>(Registers[RegisterIndex::SR] & 0xFFFF)};
     const auto PushPc{Registers[RegisterIndex::PC]};
-    SetFlag(13, true); // 监督模式
+    SetFlag(13, true);  // 监督模式
+    SetFlag(15, false); // 异常处理清 T（硬件行为）
     Push(PushPc);
     SetActiveSP(GetActiveSP() - 2);
     Memory.write(GetActiveSP(), OldSr, InstructionSize::WORD);
@@ -435,12 +507,12 @@ operand CentralProcessingUnit::ResolveAddress(const instruction &Instruction)
     case mode::PostIncrement:
     {
         const auto Address{GetAn(Reg)};
-        SetAn(Reg, Address + SizeBytes(Size));
+        SetAn(Reg, Address + PostPreDelta(Reg, Size));
         return operand{kind::ADDRESS, Address, 0};
     }
     case mode::PreDecrement:
     {
-        const auto Address{GetAn(Reg) - SizeBytes(Size)};
+        const auto Address{GetAn(Reg) - PostPreDelta(Reg, Size)};
         SetAn(Reg, Address);
         return operand{kind::ADDRESS, Address, 0};
     }
@@ -457,7 +529,7 @@ operand CentralProcessingUnit::ResolveAddress(const instruction &Instruction)
         const auto IndexRegister{static_cast<std::uint8_t>((Extension >> 12) & 7)};
         const auto IsAddress{(Extension & 0x8000) != 0}; // bit15 = D/A
         const auto Long{(Extension & 0x0800) != 0};      // bit11 = W/L
-        const auto Index{GetRegister(IndexRegister + (IsAddress ? 8 : 0))};
+        const auto Index{IsAddress ? GetAn(IndexRegister) : GetRegister(IndexRegister)}; // 索引为 A7 时须走活跃栈指针
         const auto IndexValue{Long ? Index : SignExtend(Index, InstructionSize::WORD)};
         const auto Displacement{SignExtend(static_cast<std::uint32_t>(Extension & 0xFF), InstructionSize::BYTE)};
         return operand{kind::ADDRESS, GetAn(Reg) + IndexValue + Displacement, 0};
@@ -487,7 +559,7 @@ operand CentralProcessingUnit::ResolveAddress(const instruction &Instruction)
         const auto IndexRegister{static_cast<std::uint8_t>((Extension >> 12) & 7)};
         const auto IsAddress{(Extension & 0x8000) != 0}; // bit15 = D/A
         const auto Long{(Extension & 0x0800) != 0};      // bit11 = W/L
-        const auto Index{GetRegister(IndexRegister + (IsAddress ? 8 : 0))};
+        const auto Index{IsAddress ? GetAn(IndexRegister) : GetRegister(IndexRegister)}; // 索引为 A7 时须走活跃栈指针
         const auto IndexValue{Long ? Index : SignExtend(Index, InstructionSize::WORD)};
         const auto Displacement{SignExtend(static_cast<std::uint32_t>(Extension & 0xFF), InstructionSize::BYTE)};
         return operand{kind::ADDRESS, Registers[RegisterIndex::PC] - 2 + IndexValue + Displacement, 0}; // 基准 = 指令地址+2
@@ -521,7 +593,7 @@ std::uint32_t CentralProcessingUnit::FetchValue(const operand &Operand, Instruct
     {
     case kind::ADDRESS:
     {
-        return Memory.read(Operand.GetValue(), Size);
+        return CpuRead(Operand.GetValue(), Size);
     }    case kind::IMMEDIATE:
     {
         return Operand.GetValue();
@@ -552,7 +624,7 @@ void CentralProcessingUnit::WriteOperand(const operand &Operand, std::uint32_t v
     {
     case kind::ADDRESS:
     {
-        Memory.write(Operand.GetValue(), value, Size);
+        CpuWrite(Operand.GetValue(), value, Size);
         break;
     }
     case kind::REGISTER:
@@ -604,15 +676,40 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     {
         if (Instruction.GetMode() == mode::PreDecrement)
         {
-            const auto Bytes{SizeBytes(Size)};
-            const auto Rx{(word >> 9) & 7};
-            const auto Ry{word & 7};
-            const auto Dest{GetAn(Rx) - Bytes};
-            const auto Src{GetAn(Ry) - Bytes};
-            SetAn(Rx, Dest);
-            SetAn(Ry, Src);
-            const auto A{Memory.read(Dest, Size)};
-            const auto B{Memory.read(Src, Size)};
+            // 先解析源再解析目标：Rx==Ry 时寄存器实际被减两次（源在低地址侧）
+            const auto Rx{static_cast<std::uint8_t>((word >> 9) & 7)};
+            const auto Ry{static_cast<std::uint8_t>(word & 7)};
+            std::uint32_t Dest{0};
+            std::uint32_t A{0}, B{0};
+            if (Size == InstructionSize::LONG)
+            {
+                // 长字预减：每个操作数 An-=2 读低字、再 An-=2 读高字（硬件实测顺序）
+                auto S{GetAn(Ry) - 2};
+                SetAn(Ry, S);
+                const auto SrcLo{CpuRead(S, InstructionSize::WORD)};
+                S -= 2;
+                SetAn(Ry, S);
+                const auto SrcHi{CpuRead(S, InstructionSize::WORD)};
+                B = (SrcHi << 16) | SrcLo;
+                auto D{GetAn(Rx) - 2};
+                SetAn(Rx, D);
+                const auto DstLo{CpuRead(D, InstructionSize::WORD)};
+                D -= 2;
+                SetAn(Rx, D);
+                const auto DstHi{CpuRead(D, InstructionSize::WORD)};
+                A = (DstHi << 16) | DstLo;
+                Dest = D;
+            }
+            else
+            {
+                // 源先减先读、目的后减后读：源读故障时目的寄存器不变（硬件实测）
+                const auto Src{GetAn(Ry) - PostPreDelta(Ry, Size)};
+                SetAn(Ry, Src);
+                B = CpuRead(Src, Size);
+                Dest = GetAn(Rx) - PostPreDelta(Rx, Size);
+                SetAn(Rx, Dest);
+                A = CpuRead(Dest, Size);
+            }
             if (Op == opcode::ADDX || Op == opcode::SUBX)
             {
                 // X 扩展指令：入位来自 X（不是 C）；Z 只清不置（多精度比较依赖：Z=1 当且仅当所有部分都为 0）
@@ -622,7 +719,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
                     SetFlag(0, R.carry);
                     SetFlag(4, R.carry);
                     SetFlag(3, R.overflow);
-                    Memory.write(Dest, R.value, Size);
+                    CpuWrite(Dest, R.value, Size);
                     SetFlag(1, (R.value & Sign) != 0);
                     if (R.value != 0)
                     {
@@ -635,7 +732,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
                     SetFlag(0, R.carry);
                     SetFlag(4, R.carry);
                     SetFlag(3, R.overflow);
-                    Memory.write(Dest, R.value, Size);
+                    CpuWrite(Dest, R.value, Size);
                     SetFlag(1, (R.value & Sign) != 0);
                     if (R.value != 0)
                     {
@@ -645,17 +742,17 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             else
             {
-                bool carry{GetFlag(4)}; // ABCD/SBCD：入位来自 X；Z 只清不置
-                const auto Result{Op == opcode::ABCD ? BcdAdd(B, A, carry) : BcdSub(B, A, carry)};
-                Memory.write(Dest, Result, InstructionSize::BYTE);
-                SetFlag(0, carry);
-                SetFlag(4, carry);
-                SetFlag(1, (Result & 0x80) != 0);
-                if (Result != 0)
+                // ABCD/SBCD：入位来自 X；Z 只清不置；V = 二进制加減的溢出（硬件实测行为）
+                const auto R{Op == opcode::ABCD ? BcdAdd(A, B, GetFlag(4)) : BcdSub(A, B, GetFlag(4))};
+                CpuWrite(Dest, R.value, InstructionSize::BYTE);
+                SetFlag(0, R.carry);
+                SetFlag(4, R.carry);
+                SetFlag(1, (R.value & 0x80) != 0);
+                if (R.value != 0)
                 {
                     SetFlag(2, false);
                 }
-                SetFlag(3, false);
+                SetFlag(3, R.overflow);
             }
             return;
         }
@@ -695,30 +792,31 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         }
         else
         {
-            bool carry{GetFlag(4)};
-            const auto Result{Op == opcode::ABCD ? BcdAdd(B, A, carry) : BcdSub(B, A, carry)};
-            SetRegister(DestReg, (A & ~0xFFu) | Result);
-            SetFlag(0, carry);
-            SetFlag(4, carry);
-            SetFlag(1, (Result & 0x80) != 0);
-            if (Result != 0)
+            const auto R{Op == opcode::ABCD ? BcdAdd(A, B, GetFlag(4)) : BcdSub(A, B, GetFlag(4))};
+            SetRegister(DestReg, (A & ~0xFFu) | R.value);
+            SetFlag(0, R.carry);
+            SetFlag(4, R.carry);
+            SetFlag(1, (R.value & 0x80) != 0);
+            if (R.value != 0)
             {
                 SetFlag(2, false);
             }
-            SetFlag(3, false);
+            SetFlag(3, R.overflow);
         }
         return;
     }
     if (Op == opcode::CMPM)
     {
-        const auto Bytes{SizeBytes(Size)};
-        const auto Ax{(word >> 9) & 7};
-        const auto Ay{word & 7};
-        const auto Dest{GetAn(Ax)};
+        // 先源后目的、读成功后才自增：Ax==Ay 时实际自增两次；读故障时对应 An 不变
+        const auto Ax{static_cast<std::uint8_t>((word >> 9) & 7)};
+        const auto Ay{static_cast<std::uint8_t>(word & 7)};
         const auto Src{GetAn(Ay)};
-        SetAn(Ax, Dest + Bytes);
-        SetAn(Ay, Src + Bytes);
-        const auto R{DoSub(Memory.read(Dest, Size), Memory.read(Src, Size), Size, false)};
+        SetAn(Ay, Src + PostPreDelta(Ay, Size)); // 先自增后读：读故障时 An 已更新（硬件实测）
+        const auto B{CpuRead(Src, Size)};
+        const auto Dest{GetAn(Ax)};
+        SetAn(Ax, Dest + PostPreDelta(Ax, Size));
+        const auto A{CpuRead(Dest, Size)};
+        const auto R{DoSub(A, B, Size, false)};
         SetFlag(1, (R.value & Sign) != 0);
         SetFlag(2, (R.value & Mask) == 0);
         SetFlag(3, R.overflow);
@@ -728,65 +826,112 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     if (Op == opcode::MOVEM)
     {
         const auto List{FetchImmediate(InstructionSize::WORD)};
-        const auto Bytes{SizeBytes(Size)};
         const auto ToMemory{(word & 0x0400) == 0}; // 0x48xx=写内存（regs→ea）、0x4Cxx=读内存（ea→regs）
+        // 68000 按字传输：长字拆成两次字访问。预减存储：An-=2 写低字、An-=2 写高字，写成功才更新 An；
+        // 后增装载：每个字访问前先 An+=2（首个读故障时 An 已 +2，硬件实测）。
+        const auto RegValue{[&](std::uint8_t reg) { return reg < 8 ? GetRegister(reg) : GetAn(static_cast<std::uint8_t>(reg - 8)); }};
+        // 预减存储若基址寄存器在列表中，存的是它的原始值（在任何递减之前，硬件实测）
+        const auto OrigBase{GetAn(Instruction.GetRegister())};
+        const auto StoreValue{[&](std::uint8_t reg) {
+            return (reg == Instruction.GetRegister() + 8 && Instruction.GetMode() == mode::PreDecrement) ? OrigBase : RegValue(reg);
+        }};
         if (ToMemory)
         {
-            auto Address{0u};
             if (Instruction.GetMode() == mode::PreDecrement)
             {
-                Address = GetAn(Instruction.GetRegister());
+                auto Address{GetAn(Instruction.GetRegister())};
                 for (int i{0}; i < 16; ++i)
                 {
                     if (List & (1u << i))
                     {
-                        Address -= Bytes;
                         const auto Reg{static_cast<std::uint8_t>(15 - i)}; // 压栈：A7 先压（最高地址），D0 最后（最低地址）
-                        Memory.write(Address, Reg < 8 ? GetRegister(Reg) : GetAn(static_cast<std::uint8_t>(Reg - 8)), Size);
+                        const auto Value{StoreValue(Reg)};
+                        if (Size == InstructionSize::LONG)
+                        {
+                            Address -= 2;
+                            CpuWrite(Address, Value & 0xFFFF, InstructionSize::WORD);
+                            SetAn(Instruction.GetRegister(), Address);
+                            Address -= 2;
+                            CpuWrite(Address, Value >> 16, InstructionSize::WORD);
+                            SetAn(Instruction.GetRegister(), Address);
+                        }
+                        else
+                        {
+                            Address -= 2;
+                            CpuWrite(Address, Value, InstructionSize::WORD);
+                            SetAn(Instruction.GetRegister(), Address);
+                        }
                     }
                 }
-                SetAn(Instruction.GetRegister(), Address);
             }
             else
             {
-                Address = ResolveAddress(Instruction).GetValue();
+                auto Address{ResolveAddress(Instruction).GetValue()};
                 for (int i{0}; i < 16; ++i)
                 {
                     if (List & (1u << i))
                     {
                         const auto Reg{static_cast<std::uint8_t>(i)}; // 非压栈：D0 存最低地址（升序）
-                        Memory.write(Address, Reg < 8 ? GetRegister(Reg) : GetAn(static_cast<std::uint8_t>(Reg - 8)), Size);
-                        Address += Bytes;
+                        CpuWrite(Address, RegValue(Reg), Size);
+                        Address += SizeBytes(Size);
                     }
                 }
             }
         }
         else
         {
-            auto Address{0u};
-            if (Instruction.GetMode() == mode::PostIncrement)
-            {
-                Address = GetAn(Instruction.GetRegister());
-                SetAn(Instruction.GetRegister(), Address + Bytes * std::popcount(List));
-            }
-            else
-            {
-                Address = ResolveAddress(Instruction).GetValue();
-            }
+            const auto PostInc{Instruction.GetMode() == mode::PostIncrement};
+            auto Address{PostInc ? GetAn(Instruction.GetRegister()) : ResolveAddress(Instruction).GetValue()};
             for (int i{0}; i < 16; ++i)
             {
                 if (List & (1u << i))
                 {
                     const auto Reg{static_cast<std::uint8_t>(i)}; // 弹栈位图标准：bit i = r_i；最低地址 = 最小寄存器
-                    if (Reg < 8)
+                    if (PostInc)
                     {
-                        SetRegister(Reg, Memory.read(Address, Size));
+                        // 逐字先自增再读；被后增的 An 即使在列表里也忽略装载值（自增生效，硬件实测）
+                        std::uint32_t Value{0};
+                        if (Size == InstructionSize::LONG)
+                        {
+                            Address += 2;
+                            SetAn(Instruction.GetRegister(), Address);
+                            Value = CpuRead(Address - 2, InstructionSize::WORD) << 16;
+                            Address += 2;
+                            SetAn(Instruction.GetRegister(), Address);
+                            Value |= CpuRead(Address - 2, InstructionSize::WORD);
+                        }
+                        else
+                        {
+                            Address += 2;
+                            SetAn(Instruction.GetRegister(), Address);
+                            Value = SignExtend(CpuRead(Address - 2, InstructionSize::WORD), InstructionSize::WORD);
+                        }
+                        if (Reg != Instruction.GetRegister() + 8)
+                        {
+                            if (Reg < 8)
+                            {
+                                SetRegister(Reg, Value);
+                            }
+                            else
+                            {
+                                SetAn(static_cast<std::uint8_t>(Reg - 8), Value);
+                            }
+                        }
                     }
                     else
                     {
-                        SetAn(static_cast<std::uint8_t>(Reg - 8), Memory.read(Address, Size));
+                        const auto Raw{CpuRead(Address, Size)};
+                        const auto Value{Size == InstructionSize::WORD ? SignExtend(Raw, InstructionSize::WORD) : Raw}; // MOVEM.W 装载符号扩展
+                        if (Reg < 8)
+                        {
+                            SetRegister(Reg, Value);
+                        }
+                        else
+                        {
+                            SetAn(static_cast<std::uint8_t>(Reg - 8), Value);
+                        }
+                        Address += SizeBytes(Size);
                     }
-                    Address += Bytes;
                 }
             }
         }
@@ -799,12 +944,15 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     {
         Imm = FetchImmediate(Size);
     }
-    if ((word & 0x0800) != 0 && (Op == opcode::BTST || Op == opcode::BCHG || Op == opcode::BCLR || Op == opcode::BSET))
+    if ((word & 0x0F00) == 0x0800 && (Op == opcode::BTST || Op == opcode::BCHG || Op == opcode::BCLR || Op == opcode::BSET))
     {
-        Imm = FetchImmediate(InstructionSize::BYTE); // 静态位号
+        Imm = FetchImmediate(InstructionSize::BYTE); // 静态位号（0000 1000 xx 形式）
     }
     const auto Operand{FetchOperand(Instruction)};
-    const auto Value{FetchValue(Operand, Size)};
+    // LEA/PEA/JMP/JSR/MOVE from SR 只算地址不写前读：真 68000 不会读操作数内存，
+    // 统一预读会在奇 EA 上产生不存在的读故障（且状态字 R/W 位错误）
+    const auto NoOperandRead{Op == opcode::LEA || Op == opcode::PEA || Op == opcode::JMP || Op == opcode::JSR || Op == opcode::MOVE_FROM_SR};
+    const auto Value{NoOperandRead ? 0u : FetchValue(Operand, Size)};
     switch (Op)
     {
     case opcode::MOVE:
@@ -818,6 +966,14 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         else if (Size != InstructionSize::LONG)
         {
             NewValue &= Mask;
+        }
+        // 标志在目的写之前设置（硬件顺序：写故障的帧里已是新 SR）
+        if (Op == opcode::MOVE)
+        {
+            SetFlag(1, (NewValue & Sign) != 0);
+            SetFlag(2, (NewValue & Mask) == 0);
+            SetFlag(3, false);
+            SetFlag(0, false);
         }
         const auto DestMode{static_cast<std::uint8_t>((word >> 6) & 7)};
         const auto DestReg{static_cast<std::uint8_t>((word >> 9) & 7)};
@@ -850,13 +1006,26 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             case 3:
             {
+                // (An)+ 目的：写成功后才自增（写故障时 An 不变，硬件实测）
                 DestAddress = GetAn(DestReg);
-                SetAn(DestReg, DestAddress + SizeBytes(Size));
                 break;
             }
             case 4:
             {
-                DestAddress = GetAn(DestReg) - SizeBytes(Size);
+                if (Size == InstructionSize::LONG)
+                {
+                    // -(An) 长字写：An-=2 写低字，再 An-=2 写高字（硬件实测顺序）
+                    auto Address{GetAn(DestReg) - 2};
+                    SetAn(DestReg, Address);
+                    AePcBonus = 2; // 写前多预取一个指令字
+                    CpuWrite(Address, NewValue & 0xFFFF, InstructionSize::WORD);
+                    Address -= 2;
+                    SetAn(DestReg, Address);
+                    CpuWrite(Address, NewValue >> 16, InstructionSize::WORD);
+                    AePcBonus = 0;
+                    break;
+                }
+                DestAddress = GetAn(DestReg) - PostPreDelta(DestReg, Size);
                 SetAn(DestReg, DestAddress);
                 break;
             }
@@ -871,7 +1040,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
                 const auto IndexRegister{static_cast<std::uint8_t>((Extension >> 12) & 7)};
                 const auto IsAddress{(Extension & 0x8000) != 0}; // bit15 = D/A
                 const auto Long{(Extension & 0x0800) != 0};      // bit11 = W/L
-                const auto Index{GetRegister(IndexRegister + (IsAddress ? 8 : 0))};
+                const auto Index{IsAddress ? GetAn(IndexRegister) : GetRegister(IndexRegister)}; // 索引为 A7 时须走活跃栈指针
                 const auto IndexValue{Long ? Index : SignExtend(Index, InstructionSize::WORD)};
                 const auto Displacement{SignExtend(static_cast<std::uint32_t>(Extension & 0xFF), InstructionSize::BYTE)};
                 DestAddress = GetAn(DestReg) + IndexValue + Displacement;
@@ -890,14 +1059,31 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
                 break;
             }
             }
-            Memory.write(DestAddress, NewValue, Size);
-        }
-        if (Op == opcode::MOVE)
-        {
-            SetFlag(1, (NewValue & Sign) != 0);
-            SetFlag(2, NewValue == 0);
-            SetFlag(3, false);
-            SetFlag(0, false);
+            // -(An) 目的：硬件在写前多预取一个指令字，写故障时保存 PC 多 +2
+            if (DestMode == 4 && Size != InstructionSize::LONG) // 长字已在上面分支写完
+            {
+                AePcBonus = 2;
+                CpuWrite(DestAddress, NewValue, Size);
+                AePcBonus = 0;
+            }
+            else if (DestMode != 4)
+            {
+                // abs.l 目的 + 带扩展字/预减的源：第二个目的扩展字未及时消耗，保存 PC 少 2（硬件实测）
+                if (DestMode == 7 && DestReg == 1)
+                {
+                    const auto M{Instruction.GetMode()};
+                    if (M != mode::DataRegister && M != mode::AddressRegister && M != mode::Immediate)
+                    {
+                        AePcBonus = -2;
+                    }
+                }
+                CpuWrite(DestAddress, NewValue, Size);
+                AePcBonus = 0;
+                if (DestMode == 3)
+                {
+                    SetAn(DestReg, DestAddress + PostPreDelta(DestReg, Size));
+                }
+            }
         }
         break;
     }
@@ -923,17 +1109,22 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     }
     case opcode::MOVE_FROM_SR:
     {
+        // 68000 怪癖：MOVE from SR 到内存会先读一次目的地址（奇地址时是读故障而非写故障）
+        if (Operand.GetKind() == kind::ADDRESS)
+        {
+            CpuRead(Operand.GetValue(), InstructionSize::WORD);
+        }
         WriteOperand(Operand, Registers[RegisterIndex::SR] & 0xFFFF, Size);
         break;
     }
     case opcode::MOVE_TO_CCR:
     {
-        SetRegister(RegisterIndex::SR, (Registers[RegisterIndex::SR] & 0xFF00) | (Value & 0xFF));
+        SetRegister(RegisterIndex::SR, (Registers[RegisterIndex::SR] & 0xFF00) | (Value & 0x1F)); // CCR 仅低 5 位
         break;
     }
     case opcode::MOVE_TO_SR:
     {
-        SetRegister(RegisterIndex::SR, Value & 0xFFFF);
+        SetSR(static_cast<std::uint16_t>(Value)); // SetSR 掩掉无效位
         break;
     }
     case opcode::MOVE_USP:
@@ -964,30 +1155,47 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     case opcode::EXT:
     {
         const auto Reg{Instruction.GetRegister()};
-        const auto NewValue{Size == InstructionSize::WORD ? SignExtend(GetRegister(Reg), InstructionSize::BYTE) : SignExtend(GetRegister(Reg), InstructionSize::WORD)};
+        // EXT.W：低字节符号扩展到字，高 16 位保留；EXT.L：字符号扩展到全 32 位
+        const auto NewValue{Size == InstructionSize::WORD ? (GetRegister(Reg) & 0xFFFF0000u) | (SignExtend(GetRegister(Reg), InstructionSize::BYTE) & 0xFFFF) : SignExtend(GetRegister(Reg), InstructionSize::WORD)};
         SetRegister(Reg, NewValue);
-        SetFlag(1, (NewValue & 0x80000000) != 0);
-        SetFlag(2, NewValue == 0);
+        SetFlag(1, (NewValue & Sign) != 0);
+        SetFlag(2, (NewValue & Mask) == 0);
         SetFlag(3, false);
         SetFlag(0, false);
         break;
     }
     case opcode::EXG:
     {
-        const auto Kind{(word >> 6) & 7};
-        const auto RegA{static_cast<std::uint8_t>(((word >> 9) & 7) + (Kind == 3 ? 8 : 0))};
-        const auto RegB{static_cast<std::uint8_t>((word & 7) + ((Kind == 3 || Kind == 6) ? 8 : 0))};
-        const auto Temp{GetRegister(RegA)};
-        SetRegister(RegA, GetRegister(RegB));
-        SetRegister(RegB, Temp);
+        // opmode = bits 7-3：01000=Dn↔Dn，01001=An↔An，10001=Dn↔An
+        const auto Opmode{(word >> 3) & 0x1F};
+        const auto Rx{static_cast<std::uint8_t>((word >> 9) & 7)};
+        const auto Ry{static_cast<std::uint8_t>(word & 7)};
+        if (Opmode == 0x08)
+        {
+            const auto Temp{GetRegister(Rx)};
+            SetRegister(Rx, GetRegister(Ry));
+            SetRegister(Ry, Temp);
+        }
+        else if (Opmode == 0x09)
+        {
+            const auto Temp{GetAn(Rx)};
+            SetAn(Rx, GetAn(Ry));
+            SetAn(Ry, Temp);
+        }
+        else
+        {
+            const auto Temp{GetRegister(Rx)};
+            SetRegister(Rx, GetAn(Ry));
+            SetAn(Ry, Temp);
+        }
         break;
     }
     case opcode::MOVEP:
     {
         const auto Dn{static_cast<std::uint8_t>((word >> 9) & 7)};
-        const auto Base{GetRegister((word & 7) + 8) + SignExtend(FetchImmediate(InstructionSize::WORD), InstructionSize::WORD)};
+        const auto Base{GetAn(static_cast<std::uint8_t>(word & 7)) + SignExtend(FetchImmediate(InstructionSize::WORD), InstructionSize::WORD)}; // A7 走活跃栈指针
         const auto Bytes{SizeBytes(Size)};
-        if ((word & 0x80) == 0) // Dn -> memory
+        if ((word & 0x80) != 0) // opmode bit7=1 → Dn -> memory（110/111）
         {
             for (std::uint32_t i{0}; i < Bytes; ++i)
             {
@@ -1001,7 +1209,8 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             {
                 NewValue |= Memory.read(Base + i * 2, InstructionSize::BYTE) << ((Bytes - 1 - i) * 8);
             }
-            SetRegister(Dn, NewValue);
+            // MOVEP.W 只装载低 16 位，高 16 位保留
+            SetRegister(Dn, Size == InstructionSize::WORD ? (GetRegister(Dn) & 0xFFFF0000u) | NewValue : NewValue);
         }
         break;
     }
@@ -1052,19 +1261,19 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     case opcode::SUBA:
     case opcode::CMPA:
     {
-        const auto An{static_cast<std::uint8_t>(((word >> 9) & 7) + 8)};
+        const auto An{static_cast<std::uint8_t>((word >> 9) & 7)}; // 走 GetAn/SetAn：A7 = 活跃栈指针
         const auto B{SignExtend(Value, Size)};
         if (Op == opcode::ADDA)
         {
-            SetRegister(An, GetRegister(An) + B);
+            SetAn(An, GetAn(An) + B);
         }
         else if (Op == opcode::SUBA)
         {
-            SetRegister(An, GetRegister(An) - B);
+            SetAn(An, GetAn(An) - B);
         }
         else
         {
-            const auto R{DoSub(GetRegister(An), B, InstructionSize::LONG, false)};
+            const auto R{DoSub(GetAn(An), B, InstructionSize::LONG, false)};
             SetFlag(1, (R.value & 0x80000000) != 0);
             SetFlag(2, R.value == 0);
             SetFlag(3, R.overflow);
@@ -1157,18 +1366,19 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         if (Instruction.GetMode() == mode::CCR || Instruction.GetMode() == mode::SR)
         {
             auto Sr{Registers[RegisterIndex::SR] & 0xFFFF};
-            const auto Imm8{static_cast<std::uint8_t>(Imm & 0xFF)};
+            const auto Imm8{static_cast<std::uint8_t>(Imm & 0x1F)};   // CCR 仅低 5 位
+            const auto Imm16{static_cast<std::uint16_t>(Imm & 0xA71F)}; // SR 掩掉无效位
             if (Op == opcode::ANDI)
             {
-                Sr = Instruction.GetMode() == mode::CCR ? (Sr & 0xFF00) | ((Sr & Imm8) & 0xFF) : Sr & (static_cast<std::uint16_t>(Imm) & 0xFFFF);
+                Sr = Instruction.GetMode() == mode::CCR ? (Sr & 0xFF00) | (Sr & Imm8) : Sr & Imm16;
             }
             else if (Op == opcode::ORI)
             {
-                Sr = Instruction.GetMode() == mode::CCR ? (Sr & 0xFF00) | ((Sr | Imm8) & 0xFF) : Sr | (static_cast<std::uint16_t>(Imm) & 0xFFFF);
+                Sr = Instruction.GetMode() == mode::CCR ? (Sr & 0xFF00) | ((Sr & 0xFF) | Imm8) : Sr | Imm16;
             }
             else
             {
-                Sr = Instruction.GetMode() == mode::CCR ? (Sr & 0xFF00) | ((Sr ^ Imm8) & 0xFF) : Sr ^ (static_cast<std::uint16_t>(Imm) & 0xFFFF);
+                Sr = Instruction.GetMode() == mode::CCR ? (Sr & 0xFF00) | ((Sr & 0xFF) ^ Imm8) : Sr ^ Imm16;
             }
             SetSR(static_cast<std::uint16_t>(Sr));
             break;
@@ -1350,6 +1560,8 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             {
                 SetFlag(4, Carry); // ROL/ROR 不影响 X
             }
+            // ASL：V = 移出位与结果符号不一致（符号在移位中改变）；其余移位/循环 V=0
+            SetFlag(3, Op == opcode::ASL && (Carry != ((MemoryValue & Sign) != 0)));
             SetNZ(MemoryValue);
             break;
         }
@@ -1367,10 +1579,13 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             SetFlag(1, (RegisterValue & Sign) != 0);
             SetFlag(2, RegisterValue == 0);
             SetFlag(3, false);
-            SetFlag(0, false); // 移位次数为 0：C 清零，X 不变
+            // 移位次数为 0：X 不变；C 对 ROX 取 X（硬件实测），其余清零
+            SetFlag(0, (Op == opcode::ROXL || Op == opcode::ROXR) ? GetFlag(4) : false);
             break;
         }
         auto Carry{false};
+        auto AslOverflow{false}; // ASL：符号在移位过程中改变过 → V=1
+        auto XRot{GetFlag(4)};   // ROX 循环内 X 须逐位跟随移出位（不能用未更新的标志位）
         for (std::uint32_t i{0}; i < Count; ++i)
         {
             switch (Op)
@@ -1385,6 +1600,10 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             {
                 Carry = (RegisterValue & Sign) != 0;
                 RegisterValue = (RegisterValue << 1) & Mask;
+                if (Carry != ((RegisterValue & Sign) != 0))
+                {
+                    AslOverflow = true;
+                }
                 break;
             }
             case opcode::LSR:
@@ -1401,16 +1620,16 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             case opcode::ROXR:
             {
-                const auto X{GetFlag(4) ? 1u : 0u}; // ROX 经 X 循环
                 Carry = (RegisterValue & 1) != 0;
-                RegisterValue = (RegisterValue >> 1) | (X << (Bits - 1));
+                RegisterValue = (RegisterValue >> 1) | (XRot ? (Sign) : 0u);
+                XRot = Carry;
                 break;
             }
             case opcode::ROXL:
             {
-                const auto X{GetFlag(4) ? 1u : 0u}; // ROX 经 X 循环
                 Carry = (RegisterValue & Sign) != 0;
-                RegisterValue = ((RegisterValue << 1) & Mask) | X;
+                RegisterValue = ((RegisterValue << 1) & Mask) | (XRot ? 1u : 0u);
+                XRot = Carry;
                 break;
             }
             case opcode::ROR:
@@ -1427,6 +1646,10 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             }
             }
         }
+        if (Op == opcode::ASR && Count > Bits)
+        {
+            Carry = false; // 68000 实测：ASR 移位次数超过位宽时 C/X=0（原值早已全部移出）
+        }
         SetRegister(Dn, (GetRegister(Dn) & ~Mask) | (RegisterValue & Mask));
         SetFlag(0, Carry); // C = 最后移出位（所有移位/循环，含 ROL/ROR）
         if (Op != opcode::ROL && Op != opcode::ROR)
@@ -1435,7 +1658,7 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         }
         SetFlag(1, (RegisterValue & Sign) != 0);
         SetFlag(2, RegisterValue == 0);
-        SetFlag(3, false);
+        SetFlag(3, Op == opcode::ASL && AslOverflow);
         break;
     }
     case opcode::BTST:
@@ -1446,9 +1669,9 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         const auto RegisterMode{Operand.GetKind() == kind::REGISTER};
         const auto TargetSize{RegisterMode ? InstructionSize::LONG : InstructionSize::BYTE};
         const auto TargetMask{RegisterMode ? 0xFFFFFFFFu : 0xFFu};
-        const auto BitNumber{static_cast<std::uint32_t>((word & 0x0800) ? Imm : (GetRegister((word >> 9) & 7) & 0x1F))};
+        const auto BitNumber{static_cast<std::uint32_t>((word & 0x0F00) == 0x0800 ? Imm : (GetRegister((word >> 9) & 7) & 0x1F))};
         const auto Bit{BitNumber % (TargetSize == InstructionSize::LONG ? 32u : 8u)};
-        const auto Target{RegisterMode ? GetRegister(Operand.GetRegister()) : Memory.read(Operand.GetValue(), TargetSize)};
+        const auto Target{RegisterMode ? GetRegister(Operand.GetRegister()) : FetchValue(Operand, TargetSize)}; // 立即数 EA 走 FetchValue
         const auto BitSet{(Target & (1u << Bit)) != 0};
         SetFlag(2, !BitSet);
         if (Op == opcode::BTST)
@@ -1480,17 +1703,16 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     }
     case opcode::NBCD:
     {
-        bool carry{GetFlag(4)}; // 入位来自 X
-        const auto Result{BcdSub(0, static_cast<std::uint8_t>(Value & 0xFF), carry)};
-        WriteOperand(Operand, Result, InstructionSize::BYTE);
-        SetFlag(0, carry);
-        SetFlag(4, carry);
-        SetFlag(1, (Result & 0x80) != 0);
-        if (Result != 0) // Z 只清不置
+        const auto R{BcdSub(0, static_cast<std::uint8_t>(Value & 0xFF), GetFlag(4))}; // 入位来自 X
+        WriteOperand(Operand, R.value, InstructionSize::BYTE);
+        SetFlag(0, R.carry);
+        SetFlag(4, R.carry);
+        SetFlag(1, (R.value & 0x80) != 0);
+        if (R.value != 0) // Z 只清不置
         {
             SetFlag(2, false);
         }
-        SetFlag(3, false);
+        SetFlag(3, R.overflow);
         break;
     }
     case opcode::MULU:
@@ -1520,6 +1742,12 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         const auto Divisor{Op == opcode::DIVU ? (Value & 0xFFFF) : static_cast<std::uint32_t>(static_cast<std::int16_t>(SignExtend(Value, InstructionSize::WORD)))};
         if (Divisor == 0)
         {
+            // 除零异常（硬件实测）：N/Z/V/C 清零后陷入，保存的 PC = 指令起始地址
+            SetFlag(1, false);
+            SetFlag(2, false);
+            SetFlag(3, false);
+            SetFlag(0, false);
+            Registers[RegisterIndex::PC] = LastPC;
             HandleException(5);
             break;
         }
@@ -1529,7 +1757,9 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             const auto Quotient{Dividend / Divisor};
             if (Quotient > 0xFFFF)
             {
-                HandleException(5);
+                // 商溢出：V=1，不陷入；N/Z 保持不变，Dn 不变（硬件实测）
+                SetFlag(3, true);
+                SetFlag(0, false);
                 break;
             }
             const auto Remainder{Dividend % Divisor};
@@ -1545,7 +1775,9 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
             const auto Quotient{Dividend / static_cast<std::int32_t>(Divisor)};
             if (Quotient > 0x7FFF || Quotient < -0x8000)
             {
-                HandleException(5);
+                // 商溢出：V=1，不陷入；N/Z 保持不变，Dn 不变（硬件实测）
+                SetFlag(3, true);
+                SetFlag(0, false);
                 break;
             }
             const auto Remainder{Dividend % static_cast<std::int32_t>(Divisor)};
@@ -1679,8 +1911,16 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     }
     case opcode::JSR:
     {
+        // 硬件顺序：先向目标取指（奇地址在此故障，返回地址尚未压栈），再压返回地址
+        const auto Target{Operand.GetValue()};
+        if ((Target & 1) != 0)
+        {
+            Registers[RegisterIndex::PC] = Target;
+            RaiseAddressError(Target, false, true);
+            break;
+        }
         Push(Registers[RegisterIndex::PC]);
-        Registers[RegisterIndex::PC] = Operand.GetValue();
+        Registers[RegisterIndex::PC] = Target;
         break;
     }
     case opcode::RTS:
@@ -1690,8 +1930,8 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
     }
     case opcode::RTR:
     {
-        // RTR 帧：CCR(2字节) + PC(4字节)
-        SetRegister(RegisterIndex::SR, (Registers[RegisterIndex::SR] & 0xFF00) | (Memory.read(GetActiveSP(), InstructionSize::WORD) & 0xFF));
+        // RTR 帧：CCR(2字节) + PC(4字节)；CCR 仅低 5 位有效
+        SetRegister(RegisterIndex::SR, (Registers[RegisterIndex::SR] & 0xFF00) | (Memory.read(GetActiveSP(), InstructionSize::WORD) & 0x1F));
         SetActiveSP(GetActiveSP() + 2);
         Registers[RegisterIndex::PC] = Pop();
         break;
@@ -1732,21 +1972,33 @@ void CentralProcessingUnit::Execute(const instruction &Instruction)
         const auto Dn{static_cast<std::uint8_t>((word >> 9) & 7)};
         const auto Bound{SignExtend(Value, Size)};
         const auto Test{SignExtend(GetRegister(Dn), Size)};
-        if ((Test & 0x80000000) != 0 || Test > Bound)
+        const auto SignedTest{static_cast<std::int32_t>(Test)};
+        const auto SignedBound{static_cast<std::int32_t>(Bound)};
+        // N（硬件实测）：Test<0 → 1；Test>Bound → 0；范围内 → 保持不变
+        if (SignedTest < 0)
+        {
+            SetFlag(1, true);
+        }
+        else if (SignedTest > SignedBound)
+        {
+            SetFlag(1, false);
+        }
+        SetFlag(2, Test == 0);
+        SetFlag(3, false);
+        SetFlag(0, false);
+        if (SignedTest < 0 || SignedTest > SignedBound)
         {
             HandleException(6);
-        }
-        else
-        {
-            SetFlag(1, (Test & 0x80000000) != 0);
-            SetFlag(2, Test == 0);
         }
         break;
     }
     case opcode::LINK:
     {
         const auto An{static_cast<std::uint8_t>(word & 7)};
-        Push(GetAn(An));
+        // 68000 怪癖：LINK A7 压入的是已减 4 的 SP（先减后压，A7 读到新值）
+        const auto NewSp{GetActiveSP() - 4};
+        Memory.write(NewSp, An == 7 ? NewSp : GetAn(An), InstructionSize::LONG);
+        SetActiveSP(NewSp);
         SetAn(An, GetActiveSP());
         SetActiveSP(GetActiveSP() + SignExtend(FetchImmediate(InstructionSize::WORD), InstructionSize::WORD));
         break;
